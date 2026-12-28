@@ -6,7 +6,7 @@ A Streamlit prototype for doctor-controlled, patient-friendly medical report exp
 
 - Patient medical reports are stored in SQLite.
 - Reports can be uploaded as TXT, Markdown, or text-based PDF files.
-- Draft generation uses only the selected report. The doctor-preview mapping contains four control groups: (1) Tone & Assertiveness, (2) Diagnostic Certainty / Hedging, (3) Readability & Jargon Tier, and (4) Urgency & Reading-Time Budget. AI may suggest values, but the doctor reviews and can change every control before generating the draft.
+- Draft generation uses only the selected report. The doctor-review controls contain (1) Content Tone (Paternalistic, Informative, Interpretive, or Deliberative), (2) Reading Time (Urgency: 3 mins or Non-urgency: 5 mins), and (3) Information Type (Primary and below, Secondary, or Post-secondary and above). AI may suggest values, but the doctor reviews and can change every control before generating the draft.
 - Doctors can review heuristic risk/context flags, edit drafts, tag edits, and approve them before release.
 - Patients see only approved explanations; original drafts, approved text, controls, edit tags, and structured diffs are stored in SQLite.
 - Doctors can generate a handoff summary from a patient's saved reports.

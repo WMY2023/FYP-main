@@ -47,9 +47,9 @@ TONE_OPTIONS = {
     ),
 }
 COMPLEXITY_OPTIONS = {
-    "一般民眾": "plain language suitable for a general adult reader",
-    "高中程度": "moderate detail with medical terms explained briefly",
-    "進階閱讀": "more detailed clinical language while remaining understandable",
+    "Primary and below": "plain language suitable for primary-level readers",
+    "Secondary": "moderate detail with subject terms explained briefly",
+    "Post-secondary and above": "more detailed subject language while remaining understandable",
 }
 ASSERTIVENESS_OPTIONS = {
     "Gentle": "warm and supportive; avoid commands",
@@ -68,24 +68,17 @@ URGENCY_OPTIONS = [
     "Urgent follow-up (doctor selected)",
 ]
 READING_TIME_OPTIONS = {
-    "About 1 minute (~130 words)": 130,
-    "About 3 minutes (~390 words)": 390,
-    "About 5 minutes (~650 words)": 650,
+    "Urgency (3 mins)": 390,
+    "Non-urgency (5 mins)": 650,
 }
 EDIT_TAG_OPTIONS = [
     "Tone or assertiveness adjusted",
-    "Readability or detail adjusted",
+    "Information type or detail adjusted",
     "Uncertainty clarified",
     "Unsupported wording removed",
     "Clinical wording corrected",
     "Other",
 ]
-REFERENCE_TYPES = {
-    "Medical reference": "medical",
-    "Tone / communication reference": "tone",
-}
-
-
 def extract_report_text(file_name: str, file_bytes: bytes) -> str:
     if file_name.lower().endswith(".pdf"):
         reader = PdfReader(BytesIO(file_bytes))
@@ -117,18 +110,15 @@ def generate_report_draft(report: str, controls: dict[str, str]) -> tuple[str, s
             "clinician review. Use only facts explicitly present in REPORT; do not use "
             "outside knowledge, diagnose, infer missing facts, or recommend treatment. "
             "Preserve the report's diagnostic certainty and quote or clearly attribute "
-            "its stated conclusions. The selected urgency is supplied by the clinician; "
-            "do not independently triage or upgrade it. State missing context when "
-            "relevant. Keep within the requested word limit.\n\n"
-            f"Tone: {controls['tone']} — {TONE_OPTIONS[controls['tone']]}\n"
-            f"Assertiveness: {controls['assertiveness']} — "
-            f"{ASSERTIVENESS_OPTIONS[controls['assertiveness']]}\n"
-            f"Certainty: {controls['certainty']} — "
-            f"{CERTAINTY_OPTIONS[controls['certainty']]}\n"
-            f"Readability: {controls['readability']} — "
+            "its stated conclusions. State missing context when relevant.\n\n"
+            "Apply these three doctor-selected controls exactly:\n"
+            f"1. Content tone: {controls['tone']} — {TONE_OPTIONS[controls['tone']]}\n"
+            f"2. Reading time: {controls['reading_time']} — "
+            f"keep the final article within {word_limit} words.\n"
+            f"3. Information type: {controls['readability']} — "
             f"{COMPLEXITY_OPTIONS[controls['readability']]}\n"
-            f"Clinician-selected urgency: {controls['urgency']}\n"
-            f"Reading time: {controls['reading_time']} (maximum {word_limit} words)\n\n"
+            "Make the content tone, length, vocabulary, and explanation detail consistent "
+            "with all three choices. Do not change or ignore them.\n\n"
             f"REPORT (the only clinical source):\n{report}"
         )
         client = OpenAI(api_key=api_key, base_url=os.getenv("OPENAI_BASE_URL"))
@@ -214,10 +204,7 @@ def render_doctor_review(patient_id: str, doctor_id: str) -> None:
         st.info("Save a report for this patient before generating a draft.")
         return
     report_map = {report["id"]: report for report in reports}
-    assertiveness = "Balanced"
-    certainty = "Match the report"
-    urgency = URGENCY_OPTIONS[0]
-    reading_time = "About 3 minutes (~390 words)"
+    reading_time = "Urgency (3 mins)"
     with st.form("draft_controls_form"):
         selected_report_id = st.selectbox(
             "Report", list(report_map),
@@ -228,10 +215,9 @@ def render_doctor_review(patient_id: str, doctor_id: str) -> None:
         recommendation = st.session_state.get(recommendation_key)
         with st.expander("Control-to-Article Mapping", expanded=True):
             st.markdown(
-                "**1. Tone & Assertiveness** — choose how the article speaks and how firmly it presents options.\n\n"
-                "**2. Diagnostic Certainty / Hedging** — preserve or clarify the report's stated certainty.\n\n"
-                "**3. Readability & Jargon Tier** — control language and detail for the reader.\n\n"
-                "**4. Urgency & Reading-Time Budget** — urgency remains doctor-selected; reading time controls article length."
+                "**1. Content Tone** — choose how the article speaks.\n\n"
+                "**2. Reading Time** — control the article length.\n\n"
+                "**3. Information Type** — control language and detail for the reader."
             )
         preview = st.form_submit_button("Preview AI-suggested controls", type="secondary")
         if preview:
@@ -254,64 +240,35 @@ def render_doctor_review(patient_id: str, doctor_id: str) -> None:
         else:
             suggested = {
                 "tone": "Informative",
-                "assertiveness": "Balanced",
-                "certainty": "Match the report",
-                "readability": "一般民眾",
-                "urgency": URGENCY_OPTIONS[0],
-                "reading_time": "About 3 minutes (~390 words)",
+                "readability": "Primary and below",
+                "reading_time": "Urgency (3 mins)",
             }
 
-        tone_column, assertiveness_column = st.columns(2)
+        tone_column, reading_time_column, information_column = st.columns(3)
         with tone_column:
             tone = st.selectbox(
-                "1. Tone",
+                "1. Content tone",
                 list(TONE_OPTIONS),
                 index=list(TONE_OPTIONS).index(suggested["tone"]),
             )
-        with assertiveness_column:
-            assertiveness = st.selectbox(
-                "1. Assertiveness",
-                list(ASSERTIVENESS_OPTIONS),
-                index=list(ASSERTIVENESS_OPTIONS).index(suggested["assertiveness"]),
-            )
-
-        certainty_column, readability_column = st.columns(2)
-        with certainty_column:
-            certainty = st.selectbox(
-                "2. Diagnostic certainty / hedging",
-                list(CERTAINTY_OPTIONS),
-                index=list(CERTAINTY_OPTIONS).index(suggested["certainty"]),
-            )
-        with readability_column:
-            readability = st.selectbox(
-                "3. Readability & jargon tier",
-                list(COMPLEXITY_OPTIONS),
-                index=list(COMPLEXITY_OPTIONS).index(suggested["readability"]),
-            )
-
-        urgency_column, reading_time_column = st.columns(2)
-        with urgency_column:
-            urgency = st.selectbox(
-                "4. Urgency (doctor selected)",
-                URGENCY_OPTIONS,
-                index=URGENCY_OPTIONS.index(suggested["urgency"]),
-                help="The AI preview must not infer urgency.",
-            )
         with reading_time_column:
             reading_time = st.selectbox(
-                "4. Reading-time budget",
+                "2. Reading time",
                 list(READING_TIME_OPTIONS),
                 index=list(READING_TIME_OPTIONS).index(suggested["reading_time"]),
+            )
+        with information_column:
+            readability = st.selectbox(
+                "3. Information type",
+                list(COMPLEXITY_OPTIONS),
+                index=list(COMPLEXITY_OPTIONS).index(suggested["readability"]),
             )
         st.caption("AI selects a preview; the doctor must review and may change every control before approval.")
         generate = st.form_submit_button("Generate report-only draft", type="primary")
     if generate:
         controls = {
             "tone": tone,
-            "assertiveness": assertiveness,
-            "certainty": certainty,
             "readability": readability,
-            "urgency": urgency,
             "reading_time": reading_time,
         }
         selected_report = report_map[selected_report_id]
@@ -340,13 +297,9 @@ def render_doctor_review(patient_id: str, doctor_id: str) -> None:
         ),
     )
     draft = next(item for item in drafts if item["id"] == selected_draft_id)
-    flags = json.loads(draft["review_flags_json"])
     st.caption(f"Draft model: {draft['model']} · Generated from report only.")
     with st.expander("Source report", expanded=False):
         st.text(report_map[draft["report_id"]]["report_text"])
-    st.markdown("**Review flags — heuristic text checks, not clinical decision support**")
-    for flag in flags:
-        st.warning(flag)
     with st.form(f"approve_draft_{draft['id']}"):
         edited_text = st.text_area(
             "Edit the draft before release",
@@ -397,42 +350,34 @@ def render_patient_profile(patient_id: str) -> None:
 
 
 def recommend_generation_controls(report: str) -> tuple[dict[str, str], str, str]:
-    """Suggest the four doctor-review control groups; urgency is never inferred."""
+    """Suggest the three visible doctor-review controls."""
     report_lower = report.lower()
     fallback = {
         "tone": "Informative",
-        "assertiveness": "Balanced",
-        "certainty": "Match the report",
-        "readability": "一般民眾",
-        "urgency": "Not specified — do not infer urgency",
-        "reading_time": "About 3 minutes (~390 words)",
+        "readability": "Primary and below",
+        "reading_time": "Urgency (3 mins)",
     }
 
-    if any(word in report_lower for word in ("uncertain", "unclear", "possible", "may ", "likely")):
-        fallback["certainty"] = "Explain uncertainty"
     if any(word in report_lower for word in ("technical", "advanced", "detailed")):
-        fallback["readability"] = "進階閱讀"
+        fallback["readability"] = "Post-secondary and above"
 
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        return fallback, "heuristic-preview", "Local preview: preserve the report's certainty and do not infer urgency."
+        return fallback, "heuristic-preview", "Local preview based on the report."
 
     try:
         from openai import OpenAI
 
         prompt = (
             "Select suitable doctor-preview control values for this report. "
-            "The urgency and reading-time choices are presentation controls, not clinical triage. "
-            "Never infer urgency from the report. Return only valid JSON.\n\n"
+            "Reading-time choices are presentation controls, not clinical triage. "
+            "Return only valid JSON.\n\n"
             "Allowed values:\n"
             f"tone: {list(TONE_OPTIONS)}\n"
-            f"assertiveness: {list(ASSERTIVENESS_OPTIONS)}\n"
-            f"certainty: {list(CERTAINTY_OPTIONS)}\n"
             f"readability: {list(COMPLEXITY_OPTIONS)}\n"
-            f"urgency: {URGENCY_OPTIONS}\n"
             f"reading_time: {list(READING_TIME_OPTIONS)}\n\n"
-            "Return JSON with exactly these keys: tone, assertiveness, certainty, "
-            "readability, urgency, reading_time, rationale.\n\n"
+            "Return JSON with exactly these keys: tone, readability, "
+            "reading_time, rationale.\n\n"
             f"REPORT:\n{report}"
         )
         response = OpenAI(
@@ -449,19 +394,15 @@ def recommend_generation_controls(report: str) -> tuple[dict[str, str], str, str
 
         allowed = {
             "tone": set(TONE_OPTIONS),
-            "assertiveness": set(ASSERTIVENESS_OPTIONS),
-            "certainty": set(CERTAINTY_OPTIONS),
             "readability": set(COMPLEXITY_OPTIONS),
-            "urgency": set(URGENCY_OPTIONS),
             "reading_time": set(READING_TIME_OPTIONS),
         }
         if any(key not in allowed or suggested.get(key) not in allowed[key] for key in allowed):
             raise ValueError("AI returned an unsupported control value")
-        suggested["urgency"] = "Not specified — do not infer urgency"
         return suggested, os.getenv("OPENAI_MODEL", "gpt-6.1-terra"), rationale
     except Exception as error:
         st.warning(f"AI control preview unavailable; using the safe local preview: {error}")
-        return fallback, "heuristic-preview", "Local preview: preserve the report's certainty and do not infer urgency."
+        return fallback, "heuristic-preview", "Local preview based on the report."
 
 
 st.markdown("# Clarity Clinic")
@@ -522,50 +463,42 @@ else:
         render_patient_profile(patient_id)
 
     with knowledge_tab:
-        st.subheader("Medical reference knowledge base")
+        st.subheader("Medical references")
         st.caption(
             "Stored references are not used to generate report explanations; drafts "
             "are generated from the selected report alone."
         )
         with st.form("reference_form", clear_on_submit=True):
-            reference_type_label = st.selectbox("Reference type", list(REFERENCE_TYPES))
-            reference_tone = (
-                st.selectbox("Tone style for this reference", list(TONE_OPTIONS))
-                if REFERENCE_TYPES[reference_type_label] == "tone"
-                else None
-            )
-            reference_title = st.text_input("Document title")
-            publisher = st.text_input("Publisher / organization")
-            source = st.text_input("Source URL or section")
+            reference_title = st.text_input("Reference title")
             reference_file = st.file_uploader(
-                "Optional reference file", type=["txt", "md", "pdf"]
+                "Upload a file", type=["txt", "md", "pdf"]
             )
-            reference_text = st.text_area("Reference content", height=260)
-            add_reference = st.form_submit_button("Chunk and save reference")
+            add_reference = st.form_submit_button("Save reference")
         if add_reference:
-            if not reference_title or not (reference_text.strip() or reference_file):
-                st.error("Document title and reference content are required.")
+            if not reference_title or not reference_file:
+                st.error("Reference title and file are required.")
             else:
-                if reference_file and not reference_text.strip():
-                    try:
-                        reference_text = extract_report_text(
-                            reference_file.name, reference_file.getvalue()
-                        )
-                    except Exception as error:
-                        st.error(f"Could not read the uploaded file: {error}")
-                        st.stop()
-                    if not reference_text:
-                        st.error("The uploaded file did not contain readable text.")
-                        st.stop()
+                try:
+                    reference_text = extract_report_text(
+                        reference_file.name, reference_file.getvalue()
+                    )
+                except Exception as error:
+                    st.error(f"Could not read the uploaded file: {error}")
+                    st.stop()
+                if not reference_text:
+                    st.error("The uploaded file did not contain readable text.")
+                    st.stop()
                 count = save_reference(
-                    reference_title, publisher, source, reference_text,
-                    reference_type=REFERENCE_TYPES[reference_type_label],
-                    tone=reference_tone,
+                    reference_title, "", "", reference_text,
+                    reference_type="medical",
                 )
                 st.cache_data.clear()
-                st.success(f"Saved {count} retrieval chunks.")
+                st.success(f"Saved reference ({count} sections).")
         references = list_references()
-        st.metric("Indexed chunks", len(references))
+        st.metric("Saved references", len({
+            (reference["document_title"], reference["publisher"], reference["source"])
+            for reference in references
+        }))
         reference_groups: dict[tuple[str, str, str, str], int] = {}
         for reference in references:
             key = (
@@ -580,8 +513,7 @@ else:
                 "Reference to remove",
                 list(reference_groups),
                 format_func=lambda key: (
-                    f"{key[1]} · {REFERENCE_TYPES.get(key[0], key[0])} · "
-                    f"{key[2] or 'publisher not provided'} · {reference_groups[key]} chunks"
+                    f"{key[1]} · {reference_groups[key]} sections"
                 ),
             )
             if st.button("Remove selected reference", type="secondary"):

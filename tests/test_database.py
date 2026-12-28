@@ -32,7 +32,7 @@ class DatabaseTests(unittest.TestCase):
 
     def test_report_and_communication_are_persisted(self):
         report_id = self.database.save_patient_report("PT-1", "CBC", "Hemoglobin 12")
-        self.database.save_communication("PT-1", report_id, "assistant", "Please discuss this with your doctor.", "專業簡潔", "一般民眾")
+        self.database.save_communication("PT-1", report_id, "assistant", "Please discuss this with your doctor.", "專業簡潔", "Primary and below")
         self.assertEqual(self.database.list_reports("PT-1")[0]["id"], report_id)
         self.assertEqual(len(self.database.list_communications("PT-1", report_id)), 1)
 
@@ -113,7 +113,7 @@ class DatabaseTests(unittest.TestCase):
         draft_id = self.database.save_explanation_draft(
             "PT-1",
             report_id,
-            {"tone": "Informative", "readability": "一般民眾"},
+            {"tone": "Informative", "readability": "Primary and below"},
             "Potassium is high.",
             ["Review cue found"],
             "local-grounded-demo",
