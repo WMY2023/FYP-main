@@ -1,4 +1,7 @@
+import math
 import re
+from collections import Counter
+from typing import Any
 
 
 _REVIEW_CUE = re.compile(
@@ -31,6 +34,79 @@ _CONTEXT_TERMS = {
         re.IGNORECASE,
     ),
 }
+_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+_STOPWORDS = {
+    "a", "about", "above", "after", "again", "all", "also", "an", "and", "any",
+    "are", "as", "at", "be", "because", "been", "before", "being", "below",
+    "between", "both", "but", "by", "can", "could", "did", "do", "does", "during",
+    "each", "for", "from", "further", "had", "has", "have", "he", "her", "here",
+    "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+    "may", "might", "more", "most", "must", "my", "no", "nor", "not", "of", "on",
+    "once", "only", "or", "other", "our", "out", "over", "own", "same", "she",
+    "should", "so", "some", "such", "than", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "those", "through", "to", "under", "until",
+    "up", "very", "was", "we", "were", "what", "when", "where", "which", "while",
+    "who", "will", "with", "would", "you", "your",
+}
+
+
+def _search_terms(text: str) -> list[str]:
+    return [
+        token for token in _TOKEN.findall(text.lower())
+        if len(token) > 1 and token not in _STOPWORDS
+    ]
+
+
+def retrieve_relevant_references(
+    report: str,
+    references: list[dict[str, Any]],
+    max_results: int = 4,
+) -> list[dict[str, Any]]:
+    """Return the highest-overlap medical reference chunks using BM25 ranking."""
+    query_terms = set(_search_terms(report))
+    if not query_terms or not references or max_results <= 0:
+        return []
+
+    documents = [
+        _search_terms(
+            f"{reference.get('document_title', '')} {reference.get('chunk_text', '')}"
+        )
+        for reference in references
+    ]
+    document_frequencies = Counter(
+        term for terms in documents for term in set(terms)
+    )
+    average_length = sum(map(len, documents)) / len(documents)
+    if average_length == 0:
+        return []
+
+    ranked = []
+    for index, (reference, terms) in enumerate(zip(references, documents)):
+        frequencies = Counter(terms)
+        score = 0.0
+        for term in query_terms:
+            frequency = frequencies[term]
+            if not frequency:
+                continue
+            inverse_frequency = math.log(
+                1
+                + (len(documents) - document_frequencies[term] + 0.5)
+                / (document_frequencies[term] + 0.5)
+            )
+            length_normalizer = 1.2 * (
+                0.25 + 0.75 * len(terms) / average_length
+            )
+            score += inverse_frequency * (
+                frequency * 2.2 / (frequency + length_normalizer)
+            )
+        if score > 0:
+            ranked.append((score, index, reference))
+
+    ranked.sort(key=lambda result: (-result[0], result[1]))
+    return [
+        {**reference, "retrieval_score": score}
+        for score, _, reference in ranked[:max_results]
+    ]
 
 
 def extract_review_flags(report: str) -> list[str]:

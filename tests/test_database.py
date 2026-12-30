@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from clinical_workflow import extract_review_flags
+from clinical_workflow import extract_review_flags, retrieve_relevant_references
 
 
 class DatabaseTests(unittest.TestCase):
@@ -35,6 +35,36 @@ class DatabaseTests(unittest.TestCase):
         self.database.save_communication("PT-1", report_id, "assistant", "Please discuss this with your doctor.", "專業簡潔", "Primary and below")
         self.assertEqual(self.database.list_reports("PT-1")[0]["id"], report_id)
         self.assertEqual(len(self.database.list_communications("PT-1", report_id)), 1)
+
+    def test_deleting_report_removes_linked_drafts_and_communications(self):
+        report_id = self.database.save_patient_report("PT-1", "CBC", "Potassium high")
+        self.database.save_explanation_draft(
+            "PT-1", report_id, {}, "Pending draft", [], "local-grounded-demo"
+        )
+        approved_draft_id = self.database.save_explanation_draft(
+            "PT-1", report_id, {}, "Approved draft", [], "local-grounded-demo"
+        )
+        self.database.approve_explanation_draft(
+            approved_draft_id, "Approved explanation", [], "DR-1"
+        )
+
+        deleted = self.database.delete_patient_report("PT-1", report_id)
+
+        self.assertEqual(
+            deleted, {"reports": 1, "drafts": 2, "communications": 1}
+        )
+        self.assertEqual(self.database.list_reports("PT-1"), [])
+        self.assertEqual(self.database.list_explanation_drafts("PT-1"), [])
+        self.assertEqual(self.database.list_approved_explanations("PT-1"), [])
+        self.assertEqual(self.database.list_communications("PT-1"), [])
+
+    def test_deleting_report_requires_patient_ownership(self):
+        report_id = self.database.save_patient_report("PT-1", "CBC", "Potassium high")
+
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.database.delete_patient_report("PT-2", report_id)
+
+        self.assertEqual(self.database.list_reports("PT-1")[0]["id"], report_id)
 
     def test_reference_is_chunked_with_overlap(self):
         count = self.database.save_reference("Guide", "Clinic", "section 1", "blood pressure " * 100, chunk_size=100, overlap=20)
@@ -117,6 +147,11 @@ class DatabaseTests(unittest.TestCase):
             "Potassium is high.",
             ["Review cue found"],
             "local-grounded-demo",
+            [{
+                "document_title": "Clinical guide",
+                "chunk_number": 1,
+                "chunk_text": "Potassium levels and reference ranges.",
+            }],
         )
         self.assertEqual(len(self.database.list_explanation_drafts("PT-1")), 1)
         self.assertEqual(self.database.list_approved_explanations("PT-1"), [])
@@ -130,7 +165,8 @@ class DatabaseTests(unittest.TestCase):
         )
         with self.database.get_connection() as connection:
             saved = connection.execute(
-                "SELECT raw_draft, approved_text, diff_json, edit_tags_json "
+                "SELECT raw_draft, approved_text, diff_json, edit_tags_json, "
+                "reference_context_json "
                 "FROM explanation_drafts WHERE id = ?",
                 (draft_id,),
             ).fetchone()
@@ -138,6 +174,14 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(saved["approved_text"], "Potassium is reported as high.")
         self.assertTrue(json.loads(saved["diff_json"]))
         self.assertEqual(json.loads(saved["edit_tags_json"]), ["Clinical wording corrected"])
+        self.assertEqual(
+            json.loads(saved["reference_context_json"]),
+            [{
+                "document_title": "Clinical guide",
+                "chunk_number": 1,
+                "chunk_text": "Potassium levels and reference ranges.",
+            }],
+        )
 
     def test_draft_cannot_be_approved_twice_or_for_another_patient(self):
         report_id = self.database.save_patient_report("PT-1", "CBC", "Hemoglobin 12")
@@ -151,6 +195,25 @@ class DatabaseTests(unittest.TestCase):
         self.database.approve_explanation_draft(draft_id, "Approved", [], "DR-1")
         with self.assertRaises(ValueError):
             self.database.approve_explanation_draft(draft_id, "Changed", [], "DR-1")
+
+    def test_only_unapproved_drafts_can_be_deleted(self):
+        report_id = self.database.save_patient_report("PT-1", "CBC", "Hemoglobin 12")
+        draft_id = self.database.save_explanation_draft(
+            "PT-1", report_id, {}, "Draft", [], "local-grounded-demo"
+        )
+
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.database.delete_explanation_draft("PT-2", draft_id)
+        self.database.delete_explanation_draft("PT-1", draft_id)
+        self.assertEqual(self.database.list_explanation_drafts("PT-1"), [])
+
+        approved_id = self.database.save_explanation_draft(
+            "PT-1", report_id, {}, "Approved", [], "local-grounded-demo"
+        )
+        self.database.approve_explanation_draft(approved_id, "Approved", [], "DR-1")
+        with self.assertRaisesRegex(ValueError, "unapproved"):
+            self.database.delete_explanation_draft("PT-1", approved_id)
+        self.assertEqual(len(self.database.list_approved_explanations("PT-1")), 1)
 
 
 class ReviewFlagTests(unittest.TestCase):
@@ -169,6 +232,39 @@ class ReviewFlagTests(unittest.TestCase):
     def test_out_of_interval_value_is_flagged_using_reported_range(self):
         flags = extract_review_flags("Potassium: 5.8 (3.5-5.1 mmol/L)")
         self.assertTrue(any("outside the interval printed" in flag for flag in flags))
+
+
+class ReferenceRetrievalTests(unittest.TestCase):
+    def test_retriever_ranks_relevant_passages_and_omits_unrelated_ones(self):
+        references = [
+            {
+                "document_title": "Potassium guide",
+                "chunk_number": 0,
+                "chunk_text": "Potassium levels and elevated potassium results.",
+            },
+            {
+                "document_title": "Knee imaging guide",
+                "chunk_number": 0,
+                "chunk_text": "MRI findings for meniscus and ligaments.",
+            },
+        ]
+
+        results = retrieve_relevant_references(
+            "Potassium is elevated.", references, max_results=1
+        )
+
+        self.assertEqual([item["document_title"] for item in results], ["Potassium guide"])
+
+    def test_retriever_returns_no_passages_without_shared_terms(self):
+        references = [{
+            "document_title": "Knee imaging guide",
+            "chunk_number": 0,
+            "chunk_text": "MRI findings for meniscus and ligaments.",
+        }]
+
+        self.assertEqual(
+            retrieve_relevant_references("Potassium is elevated.", references), []
+        )
 
 
 if __name__ == "__main__":

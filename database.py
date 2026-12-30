@@ -173,6 +173,7 @@ def init_database() -> None:
                 report_id TEXT NOT NULL,
                 controls_json TEXT NOT NULL,
                 raw_draft TEXT NOT NULL,
+                reference_context_json TEXT NOT NULL DEFAULT '[]',
                 approved_text TEXT,
                 diff_json TEXT NOT NULL DEFAULT '[]',
                 edit_tags_json TEXT NOT NULL DEFAULT '[]',
@@ -200,6 +201,11 @@ def init_database() -> None:
         if "diff_json" not in draft_columns:
             connection.execute(
                 "ALTER TABLE explanation_drafts ADD COLUMN diff_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "reference_context_json" not in draft_columns:
+            connection.execute(
+                "ALTER TABLE explanation_drafts ADD COLUMN "
+                "reference_context_json TEXT NOT NULL DEFAULT '[]'"
             )
         connection.executescript("""
             CREATE INDEX IF NOT EXISTS idx_patient_reports_patient_created
@@ -257,6 +263,7 @@ def _init_sql_server_database(connection: _SqlServerConnection) -> None:
                report_id NVARCHAR(36) NOT NULL,
                controls_json NVARCHAR(MAX) NOT NULL,
                raw_draft NVARCHAR(MAX) NOT NULL,
+               reference_context_json NVARCHAR(MAX) NOT NULL DEFAULT '[]',
                approved_text NVARCHAR(MAX) NULL,
                diff_json NVARCHAR(MAX) NOT NULL DEFAULT '[]',
                edit_tags_json NVARCHAR(MAX) NOT NULL DEFAULT '[]',
@@ -283,6 +290,10 @@ def _init_sql_server_database(connection: _SqlServerConnection) -> None:
            ALTER TABLE dbo.explanation_drafts
            ADD diff_json NVARCHAR(MAX) NOT NULL
                CONSTRAINT DF_explanation_drafts_diff_json DEFAULT '[]'""",
+        """IF COL_LENGTH(N'dbo.explanation_drafts', N'reference_context_json') IS NULL
+           ALTER TABLE dbo.explanation_drafts
+           ADD reference_context_json NVARCHAR(MAX) NOT NULL
+               CONSTRAINT DF_explanation_drafts_reference_context_json DEFAULT '[]'""",
     ]
     for migration in migrations:
         connection.execute(migration)
@@ -323,6 +334,37 @@ def save_patient_report(patient_id: str, title: str, report_text: str,
     return report_id
 
 
+def delete_patient_report(patient_id: str, report_id: str) -> dict[str, int]:
+    patient_id = patient_id.strip()
+    with get_connection() as connection:
+        report = connection.execute(
+            "SELECT patient_id FROM patient_reports WHERE id = ?", (report_id,)
+        ).fetchone()
+        if report is None:
+            raise ValueError("report does not exist")
+        if report["patient_id"] != patient_id:
+            raise ValueError("report does not belong to the specified patient")
+
+        communications_deleted = connection.execute(
+            "DELETE FROM communication_records WHERE report_id = ?", (report_id,)
+        ).rowcount
+        drafts_deleted = connection.execute(
+            "DELETE FROM explanation_drafts WHERE report_id = ?", (report_id,)
+        ).rowcount
+        report_deleted = connection.execute(
+            "DELETE FROM patient_reports WHERE id = ? AND patient_id = ?",
+            (report_id, patient_id),
+        ).rowcount
+        if report_deleted != 1:
+            raise ValueError("report could not be deleted")
+
+    return {
+        "reports": report_deleted,
+        "drafts": drafts_deleted,
+        "communications": communications_deleted,
+    }
+
+
 def save_communication(patient_id: str, report_id: str | None, sender_role: str,
                        message_text: str, tone: str | None = None,
                        complexity: str | None = None) -> str:
@@ -337,7 +379,8 @@ def save_communication(patient_id: str, report_id: str | None, sender_role: str,
 
 
 def save_explanation_draft(patient_id: str, report_id: str, controls: dict[str, str],
-                           raw_draft: str, review_flags: list[str], model: str) -> str:
+                           raw_draft: str, review_flags: list[str], model: str,
+                           reference_context: list[dict[str, Any]] | None = None) -> str:
     draft_id = _new_id()
     with get_connection() as connection:
         report = connection.execute(
@@ -348,12 +391,36 @@ def save_explanation_draft(patient_id: str, report_id: str, controls: dict[str, 
         connection.execute(
             """INSERT INTO explanation_drafts
                (id, patient_id, report_id, controls_json, raw_draft,
-                review_flags_json, model, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                reference_context_json, review_flags_json, model, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (draft_id, patient_id.strip(), report_id, json.dumps(controls, ensure_ascii=False),
-             raw_draft, json.dumps(review_flags, ensure_ascii=False), model, _now()),
+             raw_draft, json.dumps(reference_context or [], ensure_ascii=False),
+             json.dumps(review_flags, ensure_ascii=False), model, _now()),
         )
     return draft_id
+
+
+def delete_explanation_draft(patient_id: str, draft_id: str) -> None:
+    patient_id = patient_id.strip()
+    with get_connection() as connection:
+        draft = connection.execute(
+            "SELECT patient_id, status FROM explanation_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+        if draft is None:
+            raise ValueError("draft does not exist")
+        if draft["patient_id"] != patient_id:
+            raise ValueError("draft does not belong to the specified patient")
+        if draft["status"] != "draft":
+            raise ValueError("only unapproved drafts can be deleted")
+
+        deleted = connection.execute(
+            """DELETE FROM explanation_drafts
+               WHERE id = ? AND patient_id = ? AND status = 'draft'""",
+            (draft_id, patient_id),
+        ).rowcount
+        if deleted != 1:
+            raise ValueError("draft could not be deleted")
 
 
 def list_explanation_drafts(patient_id: str, status: str = "draft") -> list[dict[str, Any]]:
@@ -443,7 +510,7 @@ def list_approved_draft_audits(patient_id: str) -> list[dict[str, Any]]:
             dict(row)
             for row in connection.execute(
                 """SELECT d.id, d.raw_draft, d.approved_text, d.diff_json,
-                          d.edit_tags_json, d.doctor_id, d.approved_at,
+                          d.edit_tags_json, d.reference_context_json, d.doctor_id, d.approved_at,
                           r.title AS report_title
                    FROM explanation_drafts d
                    JOIN patient_reports r ON r.id = d.report_id

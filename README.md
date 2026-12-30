@@ -6,11 +6,12 @@ A Streamlit prototype for doctor-controlled, patient-friendly medical report exp
 
 - Patient medical reports are stored in SQLite.
 - Reports can be uploaded as TXT, Markdown, or text-based PDF files.
-- Draft generation uses only the selected report. The doctor-review controls contain (1) Content Tone (Paternalistic, Informative, Interpretive, or Deliberative), (2) Reading Time (Urgency: 3 mins or Non-urgency: 5 mins), and (3) Information Type (Primary and below, Secondary, or Post-secondary and above). AI may suggest values, but the doctor reviews and can change every control before generating the draft.
+- Draft generation uses the selected report plus the most relevant saved medical-reference passages retrieved with BM25. References may support general explanations; the report remains authoritative for patient-specific findings, and conflicts should be flagged for clinician review. Retrieved passages are saved with the draft for review. The doctor-review controls contain (1) Content Tone (Paternalistic, Informative, Interpretive, or Deliberative), (2) Reading Time (Urgency: 3 mins or Non-urgency: 5 mins), and (3) Information Type (Primary and below, Secondary, or Post-secondary and above). AI may suggest values, but the doctor reviews and can change every control before generating the draft.
 - Doctors can review heuristic risk/context flags, edit drafts, tag edits, and approve them before release.
+- Doctors can permanently delete unapproved drafts or patient reports after confirmation. Removing a patient report also removes its linked drafts, approved explanations, communication records, and audit history.
 - Patients see only approved explanations; original drafts, approved text, controls, edit tags, and structured diffs are stored in SQLite.
 - Doctors can generate a handoff summary from a patient's saved reports.
-- Reference documents remain manageable in the knowledge-base tab but are not used in report-only draft generation.
+- The Knowledge Base is the fourth doctor workspace tab. Its saved medical-reference chunks are retrieved for draft generation; style references are excluded from clinical retrieval.
 - OpenAI generation is optional; without an API key the app shows report excerpts for clinician review.
 
 ## Run
